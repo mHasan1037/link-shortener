@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from app.api.links import router as links_router
 from app.core.config import settings
 
 app = FastAPI(
@@ -8,10 +9,12 @@ app = FastAPI(
     version="1.0.0"
     )
 
-
 @app.get("/health")
 async def health():
     return {
         "status": "ok", 
         "service": "link-shortener",
         }
+
+
+app.include_router(links_router)
