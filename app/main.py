@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 
 from app.api.links import router as links_router
+from app.api.auth import router as auth_router
 from app.core.config import settings
 
 app = FastAPI(
@@ -18,3 +19,4 @@ async def health():
 
 
 app.include_router(links_router)
+app.include_router(auth_router)

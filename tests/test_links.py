@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.api.links import get_db
+from app.api.deps import get_current_user
 from app.main import app
 from app.schemas.links import LinkCreate
 from app.services.link_service import encode_id_base62
@@ -50,16 +51,21 @@ def client_and_sessions():
         yield session
 
     app.dependency_overrides[get_db] = override_get_db
+    async def override_current_user():
+        return SimpleNamespace(id=1)
+
+    app.dependency_overrides[get_current_user] = override_current_user
     with TestClient(app) as client:
         yield client, sessions
     app.dependency_overrides.pop(get_db, None)
+    app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_create_link_generates_base62_code(client_and_sessions):
     client, sessions = client_and_sessions
     response = client.post(
         "/links",
-        json={"original_url": "https://example.com/path", "user_id": 1},
+        json={"original_url": "https://example.com/path"},
     )
 
     assert response.status_code == 201
@@ -72,7 +78,7 @@ def test_create_link_rejects_non_http_urls(client_and_sessions):
     client, _ = client_and_sessions
     response = client.post(
         "/links",
-        json={"original_url": "not-a-url", "user_id": 1},
+        json={"original_url": "not-a-url"},
     )
 
     assert response.status_code == 422
@@ -80,7 +86,7 @@ def test_create_link_rejects_non_http_urls(client_and_sessions):
 
 def test_link_schema_rejects_unsupported_scheme():
     with pytest.raises(ValidationError):
-        LinkCreate(original_url="ftp://example.com/file", user_id=1)
+        LinkCreate(original_url="ftp://example.com/file")
 
 
 def test_redirect_returns_302(client_and_sessions):
