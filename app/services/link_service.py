@@ -31,6 +31,4 @@ async def create_link(session, original_url: str, user_id: int) -> Link:
     session.add(link)
     await session.flush()
     link.short_code = encode_id_base62(link.id)
-    await session.commit()
-    await session.refresh(link)
     return link

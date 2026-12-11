@@ -1,12 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import hashlib
+import json
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.db.models import Link, User
+from app.db.models import IdempotencyKey, Link, User
 from app.db.session import get_db
-from app.schemas.links import LinkCreate, LinkRead
+from app.schemas.links import LinkBulkCreate, LinkCreate, LinkPage, LinkRead
 from app.services.link_service import create_link
 
 router = APIRouter(tags=["links"])
@@ -17,8 +20,66 @@ async def create_short_link(
     payload: LinkCreate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", min_length=1, max_length=255),
 ):
-    return await create_link(session, str(payload.original_url), current_user.id)
+    request_data = {"original_url": str(payload.original_url)}
+    request_hash = hashlib.sha256(json.dumps(request_data, sort_keys=True).encode()).hexdigest()
+    if idempotency_key:
+        existing = await session.execute(select(IdempotencyKey).where(
+            IdempotencyKey.user_id == current_user.id, IdempotencyKey.key == idempotency_key
+        ))
+        record = existing.scalar_one_or_none()
+        if record:
+            if record.request_hash != request_hash:
+                raise HTTPException(status_code=409, detail="Idempotency-Key was used with a different request")
+            return record.response
+
+    try:
+        link = await create_link(session, request_data["original_url"], current_user.id)
+        result = LinkRead.model_validate(link).model_dump(mode="json")
+        if idempotency_key:
+            session.add(IdempotencyKey(user_id=current_user.id, key=idempotency_key,
+                                       request_hash=request_hash, response=result))
+        await session.commit()
+        return result
+    except Exception:
+        await session.rollback()
+        raise
+
+
+@router.get("/links", response_model=LinkPage)
+async def list_links(
+    cursor: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    statement = select(Link).where(Link.user_id == current_user.id)
+    if cursor is not None:
+        statement = statement.where(Link.id < cursor)
+    statement = statement.order_by(Link.id.desc()).limit(limit + 1)
+    result = await session.execute(statement)
+    rows = result.scalars().all()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return LinkPage(items=rows, next_cursor=rows[-1].id if has_more and rows else None)
+
+
+@router.post("/links/bulk", response_model=list[LinkRead], status_code=status.HTTP_201_CREATED)
+async def create_bulk_links(
+    payload: LinkBulkCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    try:
+        links = []
+        for item in payload.links:
+            links.append(await create_link(session, str(item.original_url), current_user.id))
+        await session.commit()
+        return links
+    except Exception:
+        await session.rollback()
+        raise
 
 
 @router.get("/{code}")
