@@ -1,7 +1,7 @@
 import hashlib
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.schemas.links import LinkBulkCreate, LinkCreate, LinkPage, LinkRead
 from app.services.cache import cache_url, get_cached_url
 from app.services.link_service import create_link
+from app.services.events import click_events, make_click_event
 
 router = APIRouter(tags=["links"])
 
@@ -85,13 +86,29 @@ async def create_bulk_links(
 
 
 @router.get("/{code}")
-async def redirect_short_link(code: str, session: AsyncSession = Depends(get_db)):
+async def redirect_short_link(
+    code: str,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
     cached_url = await get_cached_url(code)
     if cached_url is not None:
+        click_events.publish(make_click_event(
+            code,
+            request.client.host if request.client else None,
+            request.headers.get("user-agent"),
+            request.headers.get("referer"),
+        ))
         return RedirectResponse(url=cached_url, status_code=status.HTTP_302_FOUND)
     result = await session.execute(select(Link).where(Link.short_code == code))
     link = result.scalar_one_or_none()
     if link is None or not link.is_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Link not found")
     await cache_url(code, link.original_url, settings.REDIRECT_CACHE_TTL_SECONDS)
+    click_events.publish(make_click_event(
+        code,
+        request.client.host if request.client else None,
+        request.headers.get("user-agent"),
+        request.headers.get("referer"),
+    ))
     return RedirectResponse(url=link.original_url, status_code=status.HTTP_302_FOUND)
