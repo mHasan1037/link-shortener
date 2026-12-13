@@ -8,6 +8,7 @@ A FastAPI URL shortener backed by PostgreSQL. The current project covers authent
 - PostgreSQL with asyncpg
 - Docker Compose for the API and PostgreSQL/Redis services
 - JWT authentication
+- Redis caching and fixed-window IP rate limiting
 
 ## Run locally
 
@@ -33,6 +34,8 @@ Interactive API documentation is available at `/docs`.
 - `POST /auth/register` and `POST /auth/login` for account creation and JWT login.
 - `POST /links` creates an authenticated user's link. Short codes are base62 encodings of generated database IDs.
 - `GET /{code}` redirects to the original URL with HTTP 302.
+- Redirects cache active `short_code → URL` mappings in Redis for `REDIRECT_CACHE_TTL_SECONDS` (default 3600); a miss reads PostgreSQL. Cache operations fail open if Redis is unavailable.
+- Redis fixed-window rate limiting is applied by client IP to API routes (default 120 requests per 60 seconds). Rejected requests return `429` and `Retry-After`. Configure with `RATE_LIMIT_REQUESTS` and `RATE_LIMIT_WINDOW_SECONDS`.
 - `GET /links?limit=20&cursor=...` lists the authenticated user's links in descending ID order.
 - `POST /links/bulk` creates up to 100 links in one database transaction; a failure rolls the batch back.
 - `Idempotency-Key` on `POST /links` stores the response per user and returns it for a repeated request. Reusing a key with a different URL returns HTTP 409.

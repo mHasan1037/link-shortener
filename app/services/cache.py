@@ -1,0 +1,28 @@
+from redis.exceptions import RedisError
+
+from app.services.redis_client import redis_client
+
+
+def _cache_key(short_code: str) -> str:
+    return f"link:url:{short_code}"
+
+
+async def get_cached_url(short_code: str) -> str | None:
+    try:
+        return await redis_client.get(_cache_key(short_code))
+    except RedisError:
+        return None
+
+
+async def cache_url(short_code: str, url: str, ttl: int) -> None:
+    try:
+        await redis_client.set(_cache_key(short_code), url, ex=ttl)
+    except RedisError:
+        pass
+
+
+async def invalidate_url(short_code: str) -> None:
+    try:
+        await redis_client.delete(_cache_key(short_code))
+    except RedisError:
+        pass
