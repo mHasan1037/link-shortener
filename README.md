@@ -6,7 +6,7 @@ A FastAPI URL shortener backed by PostgreSQL. The current project covers authent
 
 - Python, FastAPI, SQLAlchemy asyncio, and Alembic
 - PostgreSQL with asyncpg
-- Docker Compose for the API and PostgreSQL/Redis services
+- Docker Compose for the API, PostgreSQL, Redis, and Kafka in KRaft mode
 - JWT authentication
 - Redis caching and fixed-window IP rate limiting
 
@@ -113,4 +113,4 @@ tests/          API tests
 
 ## Current scope
 
-Redis is included in Docker Compose but is not yet wired into request handling. Click rows and indexes exist, but redirects do not yet record clicks. Kafka, analytics endpoints/consumers, rate limiting, observability, and CI deployment are future checklist items.
+Kafka event production is implemented. Redirects enqueue a `click` event with the short code, UTC timestamp, salted SHA-256 IP hash, user agent, and referrer. A background worker publishes to the `clicks` topic with a timeout and exponential backoff; Kafka failures do not block redirect responses. The bounded queue (`KAFKA_EVENT_QUEUE_SIZE`) is process-local, so events can be dropped if it fills, all retries fail, or the API restarts. Click consumers and analytics endpoints are still future checklist items.
