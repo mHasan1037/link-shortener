@@ -6,6 +6,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     JSON,
+    UniqueConstraint,
     String,
     Text,
     func,
@@ -83,6 +84,7 @@ class Click(Base):
     __tablename__ = "clicks"
 
     __table_args__ = (
+        UniqueConstraint("event_id", name="uq_clicks_event_id"),
         Index(
             "ix_clicks_link_id_clicked_at",
             "link_id",
@@ -91,6 +93,7 @@ class Click(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
     link_id: Mapped[int] = mapped_column(
         ForeignKey("links.id", ondelete="CASCADE"),
         nullable=False,
@@ -101,7 +104,7 @@ class Click(Base):
         index=False,
     )
     ip_address: Mapped[str | None] = mapped_column(
-        String(45),
+        String(64),
         nullable=True,
     )
     user_agent: Mapped[str | None] = mapped_column(

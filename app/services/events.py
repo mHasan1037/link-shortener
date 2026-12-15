@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from uuid import uuid4
 from datetime import UTC, datetime
 from typing import Any
 
@@ -114,6 +115,7 @@ def make_click_event(
             f"{settings.IP_HASH_SECRET}:{ip_address}".encode()
         ).hexdigest()
     return {
+        "event_id": str(uuid4()),
         "code": code,
         "timestamp": datetime.now(UTC).isoformat(),
         "ip_hash": ip_hash,

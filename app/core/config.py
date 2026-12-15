@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     KAFKA_PRODUCER_TIMEOUT_SECONDS: float = 3.0
     KAFKA_PRODUCER_MAX_RETRIES: int = 3
     KAFKA_EVENT_QUEUE_SIZE: int = 10000
+    KAFKA_CONSUMER_GROUP_ID: str = "link-shortener-click-analytics"
+    KAFKA_CONSUMER_BATCH_SIZE: int = 500
+    KAFKA_CONSUMER_POLL_TIMEOUT_MS: int = 1000
     IP_HASH_SECRET: str = "change-this-ip-hash-secret"
 
     model_config = SettingsConfigDict(

@@ -14,6 +14,21 @@ services:
       redis:
         condition: service_healthy
 
+  click-consumer:
+    build: .
+    command: ["python", "-m", "app.workers.click_consumer"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/link_shortener
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_CLICK_TOPIC: clicks
+      KAFKA_CONSUMER_GROUP_ID: link-shortener-click-analytics
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+
   postgres:
     image: postgres:16-alpine
     environment:
