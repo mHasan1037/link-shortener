@@ -12,22 +12,22 @@ A FastAPI URL shortener backed by PostgreSQL. The current project covers authent
 
 ## Run locally
 
-1. Copy `.env.example` to `.env` and set `DATABASE_URL` and `SECRET_KEY` for your environment.
-2. Start the services:
+1. Copy `.env.example` to `.env` and set `SECRET_KEY`, `IP_HASH_SECRET`, and (optionally) the `POSTGRES_*` values for your environment. Compose provides development defaults for the database and internal service URLs.
+2. Start the services (the API container applies Alembic migrations before it starts):
 
    ```bash
-   docker compose up -d --build
+   docker compose up --build
    ```
 
-3. Apply the database migrations from the project environment:
+   To start Jaeger as well, use the optional observability profile:
 
    ```bash
-   alembic upgrade head
+   docker compose --profile observability up --build
    ```
 
-4. The API is available at `http://localhost:8000`; health check: `GET /health`.
+3. The API is available at `http://localhost:8000`; health check: `GET /health`. Compose waits for healthy Postgres, Redis, and Kafka before starting the API, then starts the consumer after the API is healthy.
 
-Interactive API documentation is available at `/docs`.
+Interactive API documentation is available at `/docs`. Stop the stack with `docker compose down`; add `-v` only when you also want to delete the local PostgreSQL data volume.
 
 ## Implemented features
 
