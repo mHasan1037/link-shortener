@@ -1,4 +1,8 @@
 from fastapi import FastAPI
+from fastapi.responses import Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
 from app.api.links import router as links_router
 from app.api.auth import router as auth_router
@@ -6,6 +10,16 @@ from app.core.config import settings
 from app.core.rate_limit import rate_limit_request
 from app.services.redis_client import redis_client
 from app.services.events import click_events
+from app.db.session import engine
+from app.core.observability import KAFKA_CONSUMER_LAG
+from app.core.observability import (
+    RequestObservabilityMiddleware,
+    configure_logging,
+    configure_tracing,
+)
+
+configure_logging()
+configure_tracing("link-shortener-api")
 
 app = FastAPI(
     title=settings.app_name,
@@ -14,12 +28,22 @@ app = FastAPI(
     )
 
 app.middleware("http")(rate_limit_request)
+app.add_middleware(RequestObservabilityMiddleware)
+FastAPIInstrumentor.instrument_app(app)
+SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine)
 
 
 @app.on_event("shutdown")
 async def close_redis():
     await click_events.stop()
     await redis_client.aclose()
+    from opentelemetry import trace
+
+    provider = trace.get_tracer_provider()
+    if hasattr(provider, "force_flush"):
+        provider.force_flush(timeout_millis=3000)
+    if hasattr(provider, "shutdown"):
+        provider.shutdown()
 
 
 @app.on_event("startup")
@@ -32,6 +56,21 @@ async def health():
         "status": "ok", 
         "service": "link-shortener",
         }
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics():
+    # The Kafka consumer runs in another process, so its latest lag values are
+    # shared through Redis and copied into this process's Prometheus registry.
+    try:
+        lag_values = await redis_client.hgetall("observability:kafka_consumer_lag")
+        for partition, lag in lag_values.items():
+            topic, separator, partition_id = partition.rpartition(":")
+            if separator:
+                KAFKA_CONSUMER_LAG.labels(topic, partition_id).set(float(lag))
+    except Exception:
+        pass
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 app.include_router(links_router)

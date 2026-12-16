@@ -7,10 +7,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from aiokafka import AIOKafkaProducer
+from opentelemetry import propagate, trace
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
 
 
 class ClickEventPublisher:
@@ -72,14 +74,21 @@ class ClickEventPublisher:
                 if self._producer is None:
                     await self._start_producer()
                 assert self._producer is not None
-                await asyncio.wait_for(
-                    self._producer.send_and_wait(
-                        settings.KAFKA_CLICK_TOPIC,
-                        event,
-                        key=event["code"].encode(),
-                    ),
-                    timeout=settings.KAFKA_PRODUCER_TIMEOUT_SECONDS,
-                )
+                with tracer.start_as_current_span("kafka.produce.click") as span:
+                    span.set_attribute("messaging.system", "kafka")
+                    span.set_attribute("messaging.destination.name", settings.KAFKA_CLICK_TOPIC)
+                    span.set_attribute("messaging.operation", "publish")
+                    carrier: dict[str, str] = {}
+                    propagate.inject(carrier)
+                    await asyncio.wait_for(
+                        self._producer.send_and_wait(
+                            settings.KAFKA_CLICK_TOPIC,
+                            event,
+                            key=event["code"].encode(),
+                            headers=[(name, value.encode()) for name, value in carrier.items()],
+                        ),
+                        timeout=settings.KAFKA_PRODUCER_TIMEOUT_SECONDS,
+                    )
                 return
             except asyncio.CancelledError:
                 raise

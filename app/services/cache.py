@@ -1,6 +1,7 @@
 from redis.exceptions import RedisError
 
 from app.services.redis_client import redis_client
+from app.core.observability import REDIS_CACHE_LOOKUPS
 
 
 def _cache_key(short_code: str) -> str:
@@ -9,8 +10,11 @@ def _cache_key(short_code: str) -> str:
 
 async def get_cached_url(short_code: str) -> str | None:
     try:
-        return await redis_client.get(_cache_key(short_code))
+        value = await redis_client.get(_cache_key(short_code))
+        REDIS_CACHE_LOOKUPS.labels("hit" if value is not None else "miss").inc()
+        return value
     except RedisError:
+        REDIS_CACHE_LOOKUPS.labels("error").inc()
         return None
 
 
