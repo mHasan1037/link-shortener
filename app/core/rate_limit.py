@@ -15,7 +15,7 @@ return {count, redis.call('TTL', KEYS[1])}
 
 
 async def rate_limit_request(request: Request, call_next):
-    if request.url.path in {"/health", "/docs", "/openapi.json", "/redoc"}:
+    if request.url.path in {"/health", "/metrics", "/docs", "/openapi.json", "/redoc"}:
         return await call_next(request)
 
     client_ip = request.client.host if request.client else "unknown"

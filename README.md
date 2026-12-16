@@ -36,6 +36,9 @@ Interactive API documentation is available at `/docs`.
 - `GET /{code}` redirects to the original URL with HTTP 302.
 - Redirects cache active `short_code → URL` mappings in Redis for `REDIRECT_CACHE_TTL_SECONDS` (default 3600); a miss reads PostgreSQL. Cache operations fail open if Redis is unavailable.
 - Redis fixed-window rate limiting is applied by client IP to API routes (default 120 requests per 60 seconds). Rejected requests return `429` and `Retry-After`. Configure with `RATE_LIMIT_REQUESTS` and `RATE_LIMIT_WINDOW_SECONDS`.
+- Structured JSON application logs include a request ID. Send `X-Request-ID` to supply one; otherwise the API generates it and returns it in the response header.
+- `GET /metrics` exposes Prometheus request totals, request latency histograms, Redis redirect cache lookup outcomes, and Kafka consumer lag by partition. Scrape this endpoint from Prometheus.
+- OpenTelemetry exports FastAPI, SQLAlchemy, and Kafka producer/consumer spans to Jaeger over OTLP HTTP. With Compose running, open Jaeger at `http://localhost:16686` and select `link-shortener-api` or `link-shortener-click-consumer`.
 - `GET /links?limit=20&cursor=...` lists the authenticated user's links in descending ID order.
 - `POST /links/bulk` creates up to 100 links in one database transaction; a failure rolls the batch back.
 - `Idempotency-Key` on `POST /links` stores the response per user and returns it for a repeated request. Reusing a key with a different URL returns HTTP 409.
@@ -113,4 +116,4 @@ tests/          API tests
 
 ## Current scope
 
-Kafka event production is implemented. Redirects enqueue a `click` event with the short code, UTC timestamp, salted SHA-256 IP hash, user agent, and referrer. A background worker publishes to the `clicks` topic with a timeout and exponential backoff; Kafka failures do not block redirect responses. The bounded queue (`KAFKA_EVENT_QUEUE_SIZE`) is process-local, so events can be dropped if it fills, all retries fail, or the API restarts. Click consumers and analytics endpoints are still future checklist items.
+Kafka event production and consumption are implemented. Redirects enqueue a `click` event with the short code, UTC timestamp, salted SHA-256 IP hash, user agent, and referrer. A background worker publishes to the `clicks` topic with a timeout and exponential backoff; Kafka failures do not block redirect responses. The consumer writes idempotent batches, and authenticated owners can query `GET /links/{id}/stats`. The bounded publisher queue (`KAFKA_EVENT_QUEUE_SIZE`) is process-local, so events can be dropped if it fills, all retries fail, or the API restarts.

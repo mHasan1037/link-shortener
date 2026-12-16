@@ -10,14 +10,18 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from aiokafka import AIOKafkaConsumer
+from opentelemetry import propagate, trace
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.config import settings
 from app.db.models import Click, Link
 from app.db.session import AsyncSessionLocal, engine
+from app.core.observability import KAFKA_CONSUMER_LAG, configure_logging, configure_tracing
+from app.services.redis_client import redis_client
 
 logger = logging.getLogger(__name__)
+tracer = trace.get_tracer(__name__)
 
 
 def _click_row(event: dict[str, Any], link_id: int) -> dict[str, Any]:
@@ -77,6 +81,22 @@ async def consume() -> None:
                 max_records=settings.KAFKA_CONSUMER_BATCH_SIZE,
             )
             messages = [message for partition_messages in batches.values() for message in partition_messages]
+            observed_lag: dict[str, int] = {}
+            for partition in consumer.assignment():
+                try:
+                    committed = await consumer.committed(partition)
+                    highwater = consumer.highwatermark(partition)
+                    if highwater is not None:
+                        lag = max(0, highwater - (committed or 0))
+                        KAFKA_CONSUMER_LAG.labels(partition.topic, str(partition.partition)).set(lag)
+                        observed_lag[f"{partition.topic}:{partition.partition}"] = lag
+                except Exception:
+                    logger.exception("consumer_lag_update_failed", extra={"partition": str(partition)})
+            if observed_lag:
+                try:
+                    await redis_client.hset("observability:kafka_consumer_lag", mapping=observed_lag)
+                except Exception:
+                    logger.exception("consumer_lag_publish_failed")
             if not messages:
                 continue
             try:
@@ -93,9 +113,22 @@ async def consume() -> None:
                             )
                         )
                     events.append(event)
-                inserted = await persist_batch(events)
-                # Advance Kafka only after the database transaction succeeds.
-                await consumer.commit()
+                carrier = {
+                    name: value.decode("utf-8")
+                    for name, value in (messages[0].headers or [])
+                    if value is not None
+                }
+                parent_context = propagate.extract(carrier)
+                with tracer.start_as_current_span(
+                    "kafka.consume.click_batch", context=parent_context
+                ) as span:
+                    span.set_attribute("messaging.system", "kafka")
+                    span.set_attribute("messaging.destination.name", settings.KAFKA_CLICK_TOPIC)
+                    span.set_attribute("messaging.operation", "process")
+                    span.set_attribute("messaging.batch.message_count", len(events))
+                    inserted = await persist_batch(events)
+                    # Advance Kafka only after the database transaction succeeds.
+                    await consumer.commit()
                 logger.info(
                     "click_batch_persisted",
                     extra={"received": len(messages), "inserted": inserted},
@@ -107,11 +140,16 @@ async def consume() -> None:
                 raise
     finally:
         await consumer.stop()
+        await redis_client.aclose()
         await engine.dispose()
 
 
 async def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    configure_logging()
+    configure_tracing("link-shortener-click-consumer")
+    from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+
+    SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine)
     await consume()
 
 
