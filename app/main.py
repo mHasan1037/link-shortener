@@ -1,22 +1,25 @@
+import logging
+
 from fastapi import FastAPI
 from fastapi.responses import Response
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from redis.exceptions import RedisError
 
-from app.api.links import router as links_router
 from app.api.auth import router as auth_router
+from app.api.links import router as links_router
 from app.core.config import settings
-from app.core.rate_limit import rate_limit_request
-from app.services.redis_client import redis_client
-from app.services.events import click_events
-from app.db.session import engine
-from app.core.observability import KAFKA_CONSUMER_LAG
 from app.core.observability import (
+    KAFKA_CONSUMER_LAG,
     RequestObservabilityMiddleware,
     configure_logging,
     configure_tracing,
 )
+from app.core.rate_limit import rate_limit_request
+from app.db.session import engine
+from app.services.events import click_events
+from app.services.redis_client import redis_client
 
 configure_logging()
 configure_tracing("link-shortener-api")
@@ -68,8 +71,10 @@ async def metrics():
             topic, separator, partition_id = partition.rpartition(":")
             if separator:
                 KAFKA_CONSUMER_LAG.labels(topic, partition_id).set(float(lag))
-    except Exception:
-        pass
+    except RedisError:
+        logging.getLogger(__name__).debug(
+            "Unable to read Kafka consumer lag from Redis", exc_info=True
+        )
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

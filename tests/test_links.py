@@ -4,8 +4,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from app.api.links import get_db
 from app.api.deps import get_current_user
+from app.api.links import get_db
 from app.main import app
 from app.schemas.links import LinkCreate
 from app.services.link_service import encode_id_base62

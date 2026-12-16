@@ -2,7 +2,7 @@ import base64
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from jwt.exceptions import InvalidTokenError
@@ -46,8 +46,8 @@ def verify_password(password: str, encoded: str) -> bool:
 def create_access_token(subject: str) -> str:
     payload = {
         "sub": subject,
-        "iat": datetime.now(timezone.utc),
-        "exp": datetime.now(timezone.utc)
+        "iat": datetime.now(UTC),
+        "exp": datetime.now(UTC)
         + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")

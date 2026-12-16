@@ -2,9 +2,9 @@ import asyncio
 import hashlib
 import json
 import logging
-from uuid import uuid4
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from aiokafka import AIOKafkaProducer
 from opentelemetry import propagate, trace
@@ -27,6 +27,10 @@ class ClickEventPublisher:
 
     async def start(self) -> None:
         if self._worker is None:
+            # TestClient can start and stop the app repeatedly, with a new
+            # event loop each time. asyncio queues bind to the loop that first
+            # waits on them, so give each app lifespan its own queue.
+            self._queue = asyncio.Queue(maxsize=settings.KAFKA_EVENT_QUEUE_SIZE)
             self._worker = asyncio.create_task(self._run(), name="click-event-publisher")
 
     async def stop(self) -> None:

@@ -29,6 +29,10 @@ A FastAPI URL shortener backed by PostgreSQL. The current project covers authent
 
 Interactive API documentation is available at `/docs`. Stop the stack with `docker compose down`; add `-v` only when you also want to delete the local PostgreSQL data volume.
 
+## CI and container image
+
+GitHub Actions runs Ruff, pytest (with PostgreSQL and Redis service containers), and a Docker build on every push and pull request. A push to `master` also publishes `ghcr.io/<owner>/<repository>:latest` and a commit SHA tag to GitHub Container Registry. The workflow uses `GITHUB_TOKEN`; ensure the repository or organization allows Actions to write packages.
+
 ## Implemented features
 
 - `POST /auth/register` and `POST /auth/login` for account creation and JWT login.
