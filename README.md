@@ -1,96 +1,119 @@
 # Link Shortener API
 
-A FastAPI URL shortener backed by PostgreSQL. The current project covers authenticated link creation, redirects, cursor pagination, bulk creation, idempotency keys, and the database groundwork for click analytics.
+A backend URL shortener built with FastAPI, PostgreSQL, Redis, and Kafka. It provides authenticated link management, fast redirects, and asynchronous click analytics, with containerized development and a GitHub Actions pipeline.
 
-## Stack
+## Features
 
-- Python, FastAPI, SQLAlchemy asyncio, and Alembic
-- PostgreSQL with asyncpg
-- Docker Compose for the API, PostgreSQL, Redis, and Kafka in KRaft mode
-- JWT authentication
-- Redis caching and fixed-window IP rate limiting
+- **Accounts and access control:** register and log in with email and password; protected link routes use bearer JWTs. Links and analytics are scoped to their owner.
+- **Short links:** create a short URL using an ID-derived Base62 code and redirect with HTTP 302. URLs are validated on input.
+- **Link management:** list links with descending ID cursor pagination and create up to 100 links in one atomic bulk request.
+- **Idempotent creation:** `POST /links` accepts `Idempotency-Key`. Matching retries return the saved response; reusing a key with a different URL returns HTTP 409.
+- **Click analytics:** redirects enqueue click events containing a timestamp, salted IP hash, user agent, and referrer. A Kafka consumer writes events in batches, deduplicates by event ID, and supports owner-only link statistics.
+- **Caching and rate limits:** Redis caches active short-code mappings and applies a fixed-window per-IP API rate limit. Cache failures fall back to PostgreSQL; rate-limit rejections return HTTP 429 and `Retry-After`.
+- **Database query support:** unique short-code index, user ownership index, unique click-event constraint, and composite `(link_id, clicked_at)` index for click history.
+- **Observability:** JSON logs with request IDs, Prometheus metrics at `/metrics`, and OpenTelemetry traces for HTTP, SQLAlchemy, and Kafka.
+- **Delivery:** Docker Compose runs the application stack; GitHub Actions runs Ruff, tests, and an image build, and publishes the image to GHCR on pushes to `master`.
 
-## Run locally
+## Technology
 
-1. Copy `.env.example` to `.env` and set `SECRET_KEY`, `IP_HASH_SECRET`, and (optionally) the `POSTGRES_*` values for your environment. Compose provides development defaults for the database and internal service URLs.
-2. Start the services (the API container applies Alembic migrations before it starts):
+| Area | Technologies |
+| --- | --- |
+| API | Python 3.12, FastAPI, Pydantic Settings |
+| Persistence | PostgreSQL 16, SQLAlchemy asyncio, asyncpg, Alembic |
+| Cache and limits | Redis 7 |
+| Event pipeline | Apache Kafka 3.9 (KRaft), aiokafka |
+| Security | JWT bearer tokens, password hashing |
+| Metrics and traces | Prometheus client, OpenTelemetry, optional Jaeger |
+| Packaging and CI | Docker, Docker Compose, GitHub Actions, Ruff, pytest |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C[Client] -->|HTTP API| API[FastAPI]
+    API -->|users, links, idempotency, stats| PG[(PostgreSQL)]
+    API -->|short code cache, rate limits, consumer lag| R[(Redis)]
+    API -->|302 redirect| C
+    API -.->|asynchronous click event| K[(Kafka: clicks)]
+    K --> W[Click consumer]
+    W -->|idempotent batch insert| PG
+    W -->|consumer lag| R
+    API -.->|traces| J[Jaeger optional]
+    W -.->|traces| J
+    P[Prometheus scraper] -.->|GET /metrics| API
+```
+
+The API queues click events locally and publishes them in a background task, so Kafka delivery does not hold up redirects. The consumer commits Kafka offsets only after the database batch succeeds. Event IDs and a unique database constraint make redelivery safe.
+
+## Run with Docker Compose
+
+Requirements: Docker Engine and the Docker Compose plugin.
+
+1. Create a local environment file:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Set `SECRET_KEY` and `IP_HASH_SECRET` to private, random values. Compose provides development defaults for PostgreSQL, Redis, and Kafka; override database values in `.env` if needed.
+
+2. Build and start the API, consumer, and dependencies:
 
    ```bash
    docker compose up --build
    ```
 
-   To start Jaeger as well, use the optional observability profile:
+   The API container applies Alembic migrations before starting. Compose waits for PostgreSQL, Redis, and Kafka health checks before starting the API, then starts the consumer when the API is healthy.
 
-   ```bash
-   docker compose --profile observability up --build
-   ```
+3. Visit `http://localhost:8000/docs` for interactive API documentation. Check `http://localhost:8000/health` for service health. Stop the stack with `docker compose down`.
 
-3. The API is available at `http://localhost:8000`; health check: `GET /health`. Compose waits for healthy Postgres, Redis, and Kafka before starting the API, then starts the consumer after the API is healthy.
-
-Interactive API documentation is available at `/docs`. Stop the stack with `docker compose down`; add `-v` only when you also want to delete the local PostgreSQL data volume.
-
-## CI and container image
-
-GitHub Actions runs Ruff, pytest (with PostgreSQL and Redis service containers), and a Docker build on every push and pull request. A push to `master` also publishes `ghcr.io/<owner>/<repository>:latest` and a commit SHA tag to GitHub Container Registry. The workflow uses `GITHUB_TOKEN`; ensure the repository or organization allows Actions to write packages.
-
-## Implemented features
-
-- `POST /auth/register` and `POST /auth/login` for account creation and JWT login.
-- `POST /links` creates an authenticated user's link. Short codes are base62 encodings of generated database IDs.
-- `GET /{code}` redirects to the original URL with HTTP 302.
-- Redirects cache active `short_code → URL` mappings in Redis for `REDIRECT_CACHE_TTL_SECONDS` (default 3600); a miss reads PostgreSQL. Cache operations fail open if Redis is unavailable.
-- Redis fixed-window rate limiting is applied by client IP to API routes (default 120 requests per 60 seconds). Rejected requests return `429` and `Retry-After`. Configure with `RATE_LIMIT_REQUESTS` and `RATE_LIMIT_WINDOW_SECONDS`.
-- Structured JSON application logs include a request ID. Send `X-Request-ID` to supply one; otherwise the API generates it and returns it in the response header.
-- `GET /metrics` exposes Prometheus request totals, request latency histograms, Redis redirect cache lookup outcomes, and Kafka consumer lag by partition. Scrape this endpoint from Prometheus.
-- OpenTelemetry exports FastAPI, SQLAlchemy, and Kafka producer/consumer spans to Jaeger over OTLP HTTP. With Compose running, open Jaeger at `http://localhost:16686` and select `link-shortener-api` or `link-shortener-click-consumer`.
-- `GET /links?limit=20&cursor=...` lists the authenticated user's links in descending ID order.
-- `POST /links/bulk` creates up to 100 links in one database transaction; a failure rolls the batch back.
-- `Idempotency-Key` on `POST /links` stores the response per user and returns it for a repeated request. Reusing a key with a different URL returns HTTP 409.
-- PostgreSQL has a unique short-code index, a user ownership index, and the click-history composite index described below.
-
-
-- Link listing uses an ID cursor (`id < cursor`) and returns `next_cursor` when another page exists.
-- Bulk creation uses one SQLAlchemy session transaction. All links are committed together or rolled back together.
-- Single-link creation accepts an optional `Idempotency-Key` header. The key, request hash, and serialized response are saved in `idempotency_keys`, scoped to the authenticated user. A repeated key and matching request returns the stored response; a changed request gets a conflict response.
-
-Example:
-
-```http
-POST /links
-Authorization: Bearer <access-token>
-Idempotency-Key: signup-campaign-001
-Content-Type: application/json
-
-{"original_url":"https://example.com/landing"}
-```
-
-
-`clicks` has the composite B-tree index `ix_clicks_link_id_clicked_at` on `(link_id, clicked_at)`. It supports retrieving one link's click history in time order. The index is declared in `app/db/models.py` and created by the initial Alembic migration.
-
-After starting PostgreSQL and applying migrations, seed at least 100,000 links and one million clicks (defaults):
+To include Jaeger for tracing, run:
 
 ```bash
-python -m scripts.benchmark_click_index seed
+docker compose --profile observability up --build
 ```
 
-Then compare PostgreSQL execution plans:
+Jaeger UI: `http://localhost:16686`. PostgreSQL data is stored in the `postgres_data` volume. `docker compose down -v` also removes that data.
+
+## Run locally
+
+Start PostgreSQL, Redis, and Kafka, then configure `.env` with reachable service URLs. Python 3.12 is expected.
 
 ```bash
-python -m scripts.benchmark_click_index benchmark
+python -m venv .venv
+# Activate the environment for your shell, then:
+python -m pip install -r requirements.txt
+alembic upgrade head
+uvicorn app.main:app --reload
 ```
 
-The benchmark runs `EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SUMMARY)` for the same click-history query before and after creating the index. The index is dropped and recreated within a transaction that is rolled back, leaving the existing schema index in place. Run this against a development database with the seeded data. The seed command adds uniquely named benchmark rows each time it runs.
+Run the click consumer in another terminal using the same environment:
 
-Record actual output from your machine here; timings depend on PostgreSQL version, hardware, cache state, and dataset size.
+```bash
+python -m app.workers.click_consumer
+```
 
-| Plan | Execution time | Shared buffers | Plan node |
-| --- | ---: | ---: | --- |
-| Before composite index | _Run benchmark_ | _Run benchmark_ | _Run benchmark_ |
-| After composite index | _Run benchmark_ | _Run benchmark_ | _Run benchmark_ |
+The API publisher starts as part of the FastAPI application. Local trace export requires a Jaeger or other OTLP HTTP receiver configured by `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.
 
-## API quick start
+## API overview
 
-Register and log in first, then pass the returned bearer token to protected link endpoints.
+Interactive OpenAPI documentation is served at `/docs`.
+
+| Method | Path | Authentication | Description |
+| --- | --- | --- | --- |
+| `GET` | `/health` | No | Health response |
+| `GET` | `/metrics` | No | Prometheus metrics |
+| `POST` | `/auth/register` | No | Create an account |
+| `POST` | `/auth/login` | No | Obtain an access token |
+| `POST` | `/links` | Bearer token | Create a short link; optional `Idempotency-Key` header |
+| `POST` | `/links/bulk` | Bearer token | Create up to 100 links atomically |
+| `GET` | `/links` | Bearer token | List owned links with `limit` and `cursor` |
+| `GET` | `/links/{link_id}/stats` | Bearer token | Click totals, clicks by day, and top referrers for an owned link |
+| `GET` | `/{code}` | No | Redirect to the original URL and enqueue a click event |
+
+### Example workflow
+
+Register and log in, then use the returned access token for link endpoints:
 
 ```bash
 curl -X POST http://localhost:8000/auth/register \
@@ -100,24 +123,78 @@ curl -X POST http://localhost:8000/auth/register \
 curl -X POST http://localhost:8000/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"email":"you@example.com","password":"a-strong-password"}'
+
+curl -X POST http://localhost:8000/links \
+  -H 'Authorization: Bearer <access-token>' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: campaign-001' \
+  -d '{"original_url":"https://example.com/landing"}'
 ```
 
-Use `Authorization: Bearer <access-token>` for `POST /links`, `GET /links`, and `POST /links/bulk`.
+Use the returned `short_code` at `http://localhost:8000/{short_code}`. Link listing accepts a `limit` from 1 to 100 and an optional `cursor` from the preceding page's `next_cursor`.
 
-## Project layout
+## Configuration
+
+Configuration is read from environment variables or `.env`; see [.env.example](.env.example) for the full list.
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Async PostgreSQL connection string |
+| `SECRET_KEY` | Signing key for access tokens |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime (default 30) |
+| `REDIS_URL` | Redis connection string |
+| `REDIRECT_CACHE_TTL_SECONDS` | Redirect cache TTL (default 3600) |
+| `RATE_LIMIT_REQUESTS` | Requests allowed per rate-limit window (default 120) |
+| `RATE_LIMIT_WINDOW_SECONDS` | Rate-limit window duration (default 60) |
+| `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker address |
+| `KAFKA_CLICK_TOPIC` | Click event topic (default `clicks`) |
+| `KAFKA_PRODUCER_TIMEOUT_SECONDS` | Producer timeout per attempt |
+| `KAFKA_PRODUCER_MAX_RETRIES` | Producer retry count |
+| `KAFKA_EVENT_QUEUE_SIZE` | Maximum in-process pending click events |
+| `IP_HASH_SECRET` | Salt used to hash client IPs before publishing events |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | OTLP HTTP trace endpoint |
+| `LOG_LEVEL` | Application log level |
+
+Compose sets service hostnames and connection URLs for containers. For local processes, use addresses such as `localhost` in `.env`.
+
+## Database index benchmark
+
+The benchmark script seeds links and click records, then compares the click-history query plan with and without the composite index. Run it against a development database only; the seed command adds uniquely named rows on each run.
+
+```bash
+python -m scripts.benchmark_click_index seed
+python -m scripts.benchmark_click_index benchmark
+```
+
+The benchmark prints `EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SUMMARY)` output. Timings depend on the database, hardware, cache state, and dataset size; no benchmark results are included until measured in a particular environment.
+
+## Development and CI
+
+Install dependencies, configure the database and Redis environment, then run:
+
+```bash
+ruff check .
+pytest -q
+```
+
+The GitHub Actions workflow runs on pushes and pull requests. It starts PostgreSQL and Redis service containers, installs requirements, runs Ruff and pytest, and builds the Docker image. Pushes to `master` also publish `latest` and commit-SHA tags to `ghcr.io/<owner>/<repository>` using `GITHUB_TOKEN`; Actions must have permission to write packages.
+
+## Project structure
 
 ```text
 app/
-  api/          Authentication and link routes
-  core/         Settings and security helpers
-  db/           SQLAlchemy models and async session
-  schemas/      Request and response models
-  services/     Link creation logic
+  api/          Auth and link endpoints
+  core/         Settings, security, rate limiting, observability
+  db/           SQLAlchemy models and async sessions
+  schemas/      Request and response schemas
+  services/     Link creation, Redis cache, click event publisher
+  workers/      Kafka click consumer and analytics persistence
 alembic/        Database migrations
-scripts/        Data seeding and index benchmark
+scripts/        Database seed and index benchmark
 tests/          API tests
+.github/        CI workflow
 ```
 
-## Current scope
+## Reliability notes
 
-Kafka event production and consumption are implemented. Redirects enqueue a `click` event with the short code, UTC timestamp, salted SHA-256 IP hash, user agent, and referrer. A background worker publishes to the `clicks` topic with a timeout and exponential backoff; Kafka failures do not block redirect responses. The consumer writes idempotent batches, and authenticated owners can query `GET /links/{id}/stats`. The bounded publisher queue (`KAFKA_EVENT_QUEUE_SIZE`) is process-local, so events can be dropped if it fills, all retries fail, or the API restarts.
+Click event publication is best-effort: the bounded queue is in process memory, so an event can be dropped if the queue fills, all producer retries fail, or the API process stops before delivery. This keeps Kafka outages from blocking redirect responses. The consumer processes events at least once and uses the unique event ID to avoid duplicate click rows.
