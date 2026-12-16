@@ -28,19 +28,39 @@ A backend URL shortener built with FastAPI, PostgreSQL, Redis, and Kafka. It pro
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    C[Client] -->|HTTP API| API[FastAPI]
-    API -->|users, links, idempotency, stats| PG[(PostgreSQL)]
-    API -->|short code cache, rate limits, consumer lag| R[(Redis)]
-    API -->|302 redirect| C
-    API -.->|asynchronous click event| K[(Kafka: clicks)]
-    K --> W[Click consumer]
-    W -->|idempotent batch insert| PG
-    W -->|consumer lag| R
-    API -.->|traces| J[Jaeger optional]
-    W -.->|traces| J
-    P[Prometheus scraper] -.->|GET /metrics| API
+```text
+                         +------------------+
+                         |      Client      |
+                         +--------+---------+
+                                  | HTTP API
+                                  v
+                    +-------------+-------------+
+                    |        FastAPI API        |
+                    +--+-----------+----------+-+
+                       |           |          |
+    users, links,      |           |          | 302 redirect
+    idempotency, stats |           |          +---------> Client
+                       v           v
+                 +----------+  +----------+
+                 |PostgreSQL|  |  Redis   |
+                 +----^-----+  +----^-----+
+                      |             | consumer lag
+      idempotent batch|             |
+                      |             |
+               +------+-----+       |
+               |   Click    |-------+
+               | consumer   |
+               +------+-----+
+                      ^
+                      | click events (async)
+                      |
+                 +----+-----+
+                 |  Kafka   |
+                 |  clicks  |
+                 +----------+
+
+   FastAPI API and Click consumer --traces--> Jaeger (optional)
+   Prometheus scraper --GET /metrics--> FastAPI API
 ```
 
 The API queues click events locally and publishes them in a background task, so Kafka delivery does not hold up redirects. The consumer commits Kafka offsets only after the database batch succeeds. Event IDs and a unique database constraint make redelivery safe.
