@@ -1,0 +1,3 @@
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's Depends is designed to be used as a parameter default.
+extend-immutable-calls = ["fastapi.Depends"]

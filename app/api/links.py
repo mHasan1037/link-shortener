@@ -7,13 +7,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.db.models import Click, IdempotencyKey, Link, User
 from app.db.session import get_db
-from app.core.config import settings
 from app.schemas.links import LinkBulkCreate, LinkCreate, LinkPage, LinkRead
 from app.services.cache import cache_url, get_cached_url
-from app.services.link_service import create_link
 from app.services.events import click_events, make_click_event
+from app.services.link_service import create_link
 
 router = APIRouter(tags=["links"])
 

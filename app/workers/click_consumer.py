@@ -15,9 +15,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from app.core.config import settings
+from app.core.observability import (
+    KAFKA_CONSUMER_LAG,
+    configure_logging,
+    configure_tracing,
+)
 from app.db.models import Click, Link
 from app.db.session import AsyncSessionLocal, engine
-from app.core.observability import KAFKA_CONSUMER_LAG, configure_logging, configure_tracing
 from app.services.redis_client import redis_client
 
 logger = logging.getLogger(__name__)
